@@ -4,7 +4,7 @@
 package handshake
 
 import (
-	"github.com/pion/dtls/v2/internal/util"
+	"github.com/viamrobotics/dtls/v2/internal/util"
 )
 
 // MessageCertificate is a DTLS Handshake Message

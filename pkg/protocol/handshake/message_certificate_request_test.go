@@ -8,10 +8,10 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/pion/dtls/v2/pkg/crypto/clientcertificate"
-	"github.com/pion/dtls/v2/pkg/crypto/hash"
-	"github.com/pion/dtls/v2/pkg/crypto/signature"
-	"github.com/pion/dtls/v2/pkg/crypto/signaturehash"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/clientcertificate"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/hash"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/signature"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/signaturehash"
 )
 
 func TestHandshakeMessageCertificateRequest(t *testing.T) {

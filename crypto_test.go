@@ -17,9 +17,9 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/pion/dtls/v2/pkg/crypto/elliptic"
-	"github.com/pion/dtls/v2/pkg/crypto/hash"
-	"github.com/pion/dtls/v2/pkg/crypto/signature"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/elliptic"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/hash"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/signature"
 )
 
 const rawPrivateKey = `
