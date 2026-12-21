@@ -5,12 +5,21 @@ package dtls
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	cryptoelliptic "crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/pem"
+	"errors"
+	"math/big"
 	"testing"
 
 	"github.com/pion/dtls/v2/pkg/crypto/elliptic"
 	"github.com/pion/dtls/v2/pkg/crypto/hash"
+	"github.com/pion/dtls/v2/pkg/crypto/signature"
 )
 
 const rawPrivateKey = `
@@ -67,10 +76,138 @@ func TestGenerateKeySignature(t *testing.T) {
 		0x87, 0x5e, 0x5c, 0x36, 0x75, 0x86,
 	}
 
-	signature, err := generateKeySignature(clientRandom, serverRandom, publicKey, elliptic.X25519, key, hash.SHA256)
+	signature, err := generateKeySignature(clientRandom, serverRandom, publicKey, elliptic.X25519, key, hash.SHA256, signature.RSA)
 	if err != nil {
 		t.Error(err)
 	} else if !bytes.Equal(expectedSignature, signature) {
 		t.Errorf("Signature generation failed \nexp % 02x \nactual % 02x ", expectedSignature, signature)
+	}
+}
+
+// A valid signature must not authenticate a different scheme, or an empty digest
+// in place of the handshake transcript (CVE-2026-135388).
+func TestHandshakeSignatureSchemeBinding(t *testing.T) {
+	block, _ := pem.Decode([]byte(rawPrivateKey))
+	rsaKey, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecdsaKey, err := ecdsa.GenerateKey(cryptoelliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := []byte("handshake transcript")
+	changed := []byte("changed transcript")
+	cases := []struct {
+		name        string
+		key         crypto.Signer
+		hash        hash.Algorithm
+		signature   signature.Algorithm
+		signingHash hash.Algorithm
+		valid       bool
+	}{
+		{"RSA", rsaKey, hash.SHA256, signature.RSA, hash.SHA256, true},
+		{"ECDSA", ecdsaKey, hash.SHA256, signature.ECDSA, hash.SHA256, true},
+		{"Ed25519", edKey, hash.Ed25519, signature.Ed25519, hash.Ed25519, true},
+		{"RSA labeled ECDSA", rsaKey, hash.SHA256, signature.ECDSA, hash.SHA256, false},
+		{"ECDSA labeled RSA", ecdsaKey, hash.SHA256, signature.RSA, hash.SHA256, false},
+		{"Ed25519 labeled ECDSA", edKey, hash.SHA256, signature.ECDSA, hash.Ed25519, false},
+		{"Ed25519 wrong hash", edKey, hash.SHA256, signature.Ed25519, hash.Ed25519, false},
+		{"RSA empty digest labeled Ed25519", rsaKey, hash.Ed25519, signature.Ed25519, hash.None, false},
+		{"RSA empty digest scheme 0801", rsaKey, hash.Ed25519, signature.RSA, hash.None, false},
+		{"RSA no hash", rsaKey, hash.None, signature.RSA, hash.None, false},
+		{"RSA unknown hash", rsaKey, hash.Algorithm(255), signature.RSA, hash.None, false},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			template := &x509.Certificate{SerialNumber: big.NewInt(1)}
+			cert, err := x509.CreateCertificate(rand.Reader, template, template, tc.key.Public(), tc.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			certs := [][]byte{cert}
+			digest := tc.signingHash.Digest(message)
+			if tc.signingHash == hash.Ed25519 {
+				digest = message
+			}
+			sig, err := tc.key.Sign(rand.Reader, digest, tc.signingHash.CryptoHash())
+			if err != nil {
+				t.Fatal(err)
+			}
+			keyErr := verifyKeySignature(message, sig, tc.hash, tc.signature, certs)
+			certVerifyErr := verifyCertificateVerify(message, tc.hash, tc.signature, sig, certs)
+			if tc.valid {
+				if keyErr != nil || certVerifyErr != nil {
+					t.Fatalf("valid signature rejected: %v, %v", keyErr, certVerifyErr)
+				}
+				if verifyKeySignature(changed, sig, tc.hash, tc.signature, certs) == nil {
+					t.Fatal("verifyKeySignature accepted a signature over a different transcript")
+				}
+				if verifyCertificateVerify(changed, tc.hash, tc.signature, sig, certs) == nil {
+					t.Fatal("verifyCertificateVerify accepted a signature over a different transcript")
+				}
+				return
+			}
+			_, keySignErr := generateKeySignature(nil, nil, nil, elliptic.X25519, tc.key, tc.hash, tc.signature)
+			_, certSignErr := generateCertificateVerify(message, tc.key, tc.hash, tc.signature)
+			for _, err := range []error{keyErr, certVerifyErr, keySignErr, certSignErr} {
+				if !errors.Is(err, errInvalidSignatureAlgorithm) {
+					t.Fatalf("expected %v, got %v", errInvalidSignatureAlgorithm, err)
+				}
+			}
+		})
+	}
+}
+
+// emptyDigestECDSASignature returns a signature that verifies against an empty
+// digest for any transcript, built without the private key.
+func emptyDigestECDSASignature(t *testing.T, pub *ecdsa.PublicKey) []byte {
+	t.Helper()
+	n := pub.Curve.Params().N
+	u2 := big.NewInt(7)
+	x, _ := pub.Curve.ScalarMult(pub.X, pub.Y, u2.Bytes()) //nolint:staticcheck // test needs raw curve arithmetic
+	r := new(big.Int).Mod(x, n)
+	s := new(big.Int).Mul(r, new(big.Int).ModInverse(u2, n))
+	s.Mod(s, n)
+	sig, err := asn1.Marshal(ecdsaSignature{R: r, S: s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sig
+}
+
+func TestEmptyDigestECDSAForgeryRejected(t *testing.T) {
+	key, err := ecdsa.GenerateKey(cryptoelliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1)}
+	cert, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certs := [][]byte{cert}
+	sig := emptyDigestECDSASignature(t, &key.PublicKey)
+	message := []byte("handshake transcript")
+
+	for _, scheme := range []struct {
+		hash      hash.Algorithm
+		signature signature.Algorithm
+	}{
+		{hash.Ed25519, signature.Ed25519}, // offered by default, digest-less
+		{hash.Ed25519, signature.ECDSA},
+		{hash.None, signature.ECDSA},
+	} {
+		if err := verifyKeySignature(message, sig, scheme.hash, scheme.signature, certs); !errors.Is(err, errInvalidSignatureAlgorithm) {
+			t.Fatalf("verifyKeySignature(%v, %v): expected %v, got %v", scheme.hash, scheme.signature, errInvalidSignatureAlgorithm, err)
+		}
+		if err := verifyCertificateVerify(message, scheme.hash, scheme.signature, sig, certs); !errors.Is(err, errInvalidSignatureAlgorithm) {
+			t.Fatalf("verifyCertificateVerify(%v, %v): expected %v, got %v", scheme.hash, scheme.signature, errInvalidSignatureAlgorithm, err)
+		}
 	}
 }
