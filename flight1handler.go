@@ -4,6 +4,7 @@
 package dtls
 
 import (
+	"bytes"
 	"context"
 
 	"github.com/viamrobotics/dtls/v2/pkg/crypto/elliptic"
@@ -110,11 +111,14 @@ func flight1Generate(c flightConn, state *State, _ *handshakeCache, cfg *handsha
 		cfg.log.Tracef("[handshake] try to resume session")
 		if s, err := cfg.sessionStore.Get(c.sessionKey()); err != nil {
 			return nil, &alert.Alert{Level: alert.Fatal, Description: alert.InternalError}, err
-		} else if s.ID != nil {
+		} else if s.usable(cfg, true) {
 			cfg.log.Tracef("[handshake] get saved session: %x", s.ID)
 
 			state.SessionID = s.ID
 			state.masterSecret = s.Secret
+			state.PeerCertificates = s.PeerCertificates
+			state.IdentityHint = bytes.Clone(s.IdentityHint)
+			state.resumeSession = &s
 		}
 	}
 
