@@ -6,8 +6,8 @@ package handshake
 import (
 	"encoding/binary"
 
-	"github.com/pion/dtls/v2/pkg/protocol"
-	"github.com/pion/dtls/v2/pkg/protocol/extension"
+	"github.com/viamrobotics/dtls/v2/pkg/protocol"
+	"github.com/viamrobotics/dtls/v2/pkg/protocol/extension"
 )
 
 // MessageServerHello is sent in response to a ClientHello

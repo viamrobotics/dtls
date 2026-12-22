@@ -6,9 +6,9 @@ package dtls
 import (
 	"net"
 
-	"github.com/pion/dtls/v2/pkg/protocol"
-	"github.com/pion/dtls/v2/pkg/protocol/recordlayer"
 	"github.com/pion/transport/v2/udp"
+	"github.com/viamrobotics/dtls/v2/pkg/protocol"
+	"github.com/viamrobotics/dtls/v2/pkg/protocol/recordlayer"
 )
 
 // Listen creates a DTLS listener

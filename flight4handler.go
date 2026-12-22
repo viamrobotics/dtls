@@ -8,16 +8,16 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 
-	"github.com/pion/dtls/v2/internal/ciphersuite"
-	"github.com/pion/dtls/v2/pkg/crypto/clientcertificate"
-	"github.com/pion/dtls/v2/pkg/crypto/elliptic"
-	"github.com/pion/dtls/v2/pkg/crypto/prf"
-	"github.com/pion/dtls/v2/pkg/crypto/signaturehash"
-	"github.com/pion/dtls/v2/pkg/protocol"
-	"github.com/pion/dtls/v2/pkg/protocol/alert"
-	"github.com/pion/dtls/v2/pkg/protocol/extension"
-	"github.com/pion/dtls/v2/pkg/protocol/handshake"
-	"github.com/pion/dtls/v2/pkg/protocol/recordlayer"
+	"github.com/viamrobotics/dtls/v2/internal/ciphersuite"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/clientcertificate"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/elliptic"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/prf"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/signaturehash"
+	"github.com/viamrobotics/dtls/v2/pkg/protocol"
+	"github.com/viamrobotics/dtls/v2/pkg/protocol/alert"
+	"github.com/viamrobotics/dtls/v2/pkg/protocol/extension"
+	"github.com/viamrobotics/dtls/v2/pkg/protocol/handshake"
+	"github.com/viamrobotics/dtls/v2/pkg/protocol/recordlayer"
 )
 
 func flight4Parse(ctx context.Context, c flightConn, state *State, cache *handshakeCache, cfg *handshakeConfig) (flightVal, *alert.Alert, error) { //nolint:gocognit
@@ -75,7 +75,7 @@ func flight4Parse(ctx context.Context, c flightConn, state *State, cache *handsh
 			return 0, &alert.Alert{Level: alert.Fatal, Description: alert.InsufficientSecurity}, errNoAvailableSignatureSchemes
 		}
 
-		if err := verifyCertificateVerify(plainText, h.HashAlgorithm, h.Signature, state.PeerCertificates); err != nil {
+		if err := verifyCertificateVerify(plainText, h.HashAlgorithm, h.SignatureAlgorithm, h.Signature, state.PeerCertificates); err != nil {
 			return 0, &alert.Alert{Level: alert.Fatal, Description: alert.BadCertificate}, err
 		}
 		var chains [][]*x509.Certificate
@@ -310,7 +310,7 @@ func flight4Generate(_ flightConn, state *State, _ *handshakeCache, cfg *handsha
 			return nil, &alert.Alert{Level: alert.Fatal, Description: alert.InsufficientSecurity}, err
 		}
 
-		signature, err := generateKeySignature(clientRandom[:], serverRandom[:], state.localKeypair.PublicKey, state.namedCurve, certificate.PrivateKey, signatureHashAlgo.Hash)
+		signature, err := generateKeySignature(clientRandom[:], serverRandom[:], state.localKeypair.PublicKey, state.namedCurve, certificate.PrivateKey, signatureHashAlgo.Hash, signatureHashAlgo.Signature)
 		if err != nil {
 			return nil, &alert.Alert{Level: alert.Fatal, Description: alert.InternalError}, err
 		}

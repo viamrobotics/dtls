@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pion/dtls/v2/pkg/crypto/selfsign"
 	"github.com/pion/transport/v2/test"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/selfsign"
 )
 
 var errMessageMissmatch = errors.New("messages missmatch")

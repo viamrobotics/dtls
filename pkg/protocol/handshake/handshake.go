@@ -5,9 +5,9 @@
 package handshake
 
 import (
-	"github.com/pion/dtls/v2/internal/ciphersuite/types"
-	"github.com/pion/dtls/v2/internal/util"
-	"github.com/pion/dtls/v2/pkg/protocol"
+	"github.com/viamrobotics/dtls/v2/internal/ciphersuite/types"
+	"github.com/viamrobotics/dtls/v2/internal/util"
+	"github.com/viamrobotics/dtls/v2/pkg/protocol"
 )
 
 // Type is the unique identifier for each handshake message

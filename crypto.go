@@ -16,8 +16,9 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/pion/dtls/v2/pkg/crypto/elliptic"
-	"github.com/pion/dtls/v2/pkg/crypto/hash"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/elliptic"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/hash"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/signature"
 )
 
 type ecdsaSignature struct {
@@ -39,12 +40,44 @@ func valueKeyMessage(clientRandom, serverRandom, publicKey []byte, namedCurve el
 	return plaintext
 }
 
+// validateHandshakeSignatureScheme binds the wire scheme to the key and hash.
+// RSA and ECDSA must never sign or verify a digest-less handshake.
+func validateHandshakeSignatureScheme(publicKey crypto.PublicKey, hashAlgorithm hash.Algorithm, signatureAlgorithm signature.Algorithm) error {
+	if _, ok := publicKey.(ed25519.PublicKey); ok {
+		if signatureAlgorithm == signature.Ed25519 && hashAlgorithm == hash.Ed25519 {
+			return nil
+		}
+		return errInvalidSignatureAlgorithm
+	}
+	if hashAlgorithm.CryptoHash() == 0 {
+		return errInvalidSignatureAlgorithm
+	}
+	switch publicKey.(type) {
+	case *ecdsa.PublicKey:
+		if signatureAlgorithm == signature.ECDSA {
+			return nil
+		}
+	case *rsa.PublicKey:
+		if signatureAlgorithm == signature.RSA {
+			return nil
+		}
+	}
+	return errInvalidSignatureAlgorithm
+}
+
 // If the client provided a "signature_algorithms" extension, then all
 // certificates provided by the server MUST be signed by a
 // hash/signature algorithm pair that appears in that extension
 //
 // https://tools.ietf.org/html/rfc5246#section-7.4.2
-func generateKeySignature(clientRandom, serverRandom, publicKey []byte, namedCurve elliptic.Curve, privateKey crypto.PrivateKey, hashAlgorithm hash.Algorithm) ([]byte, error) {
+func generateKeySignature(clientRandom, serverRandom, publicKey []byte, namedCurve elliptic.Curve, privateKey crypto.PrivateKey, hashAlgorithm hash.Algorithm, signatureAlgorithm signature.Algorithm) ([]byte, error) {
+	signer, ok := privateKey.(crypto.Signer)
+	if !ok {
+		return nil, errKeySignatureGenerateUnimplemented
+	}
+	if err := validateHandshakeSignatureScheme(signer.Public(), hashAlgorithm, signatureAlgorithm); err != nil {
+		return nil, err
+	}
 	msg := valueKeyMessage(clientRandom, serverRandom, publicKey, namedCurve)
 	switch p := privateKey.(type) {
 	case ed25519.PrivateKey:
@@ -61,12 +94,15 @@ func generateKeySignature(clientRandom, serverRandom, publicKey []byte, namedCur
 	return nil, errKeySignatureGenerateUnimplemented
 }
 
-func verifyKeySignature(message, remoteKeySignature []byte, hashAlgorithm hash.Algorithm, rawCertificates [][]byte) error { //nolint:dupl
+func verifyKeySignature(message, remoteKeySignature []byte, hashAlgorithm hash.Algorithm, signatureAlgorithm signature.Algorithm, rawCertificates [][]byte) error { //nolint:dupl
 	if len(rawCertificates) == 0 {
 		return errLengthMismatch
 	}
 	certificate, err := x509.ParseCertificate(rawCertificates[0])
 	if err != nil {
+		return err
+	}
+	if err := validateHandshakeSignatureScheme(certificate.PublicKey, hashAlgorithm, signatureAlgorithm); err != nil {
 		return err
 	}
 
@@ -110,7 +146,14 @@ func verifyKeySignature(message, remoteKeySignature []byte, hashAlgorithm hash.A
 // CertificateVerify message is sent to explicitly verify possession of
 // the private key in the certificate.
 // https://tools.ietf.org/html/rfc5246#section-7.3
-func generateCertificateVerify(handshakeBodies []byte, privateKey crypto.PrivateKey, hashAlgorithm hash.Algorithm) ([]byte, error) {
+func generateCertificateVerify(handshakeBodies []byte, privateKey crypto.PrivateKey, hashAlgorithm hash.Algorithm, signatureAlgorithm signature.Algorithm) ([]byte, error) {
+	signer, ok := privateKey.(crypto.Signer)
+	if !ok {
+		return nil, errInvalidSignatureAlgorithm
+	}
+	if err := validateHandshakeSignatureScheme(signer.Public(), hashAlgorithm, signatureAlgorithm); err != nil {
+		return nil, err
+	}
 	if p, ok := privateKey.(ed25519.PrivateKey); ok {
 		// https://pkg.go.dev/crypto/ed25519#PrivateKey.Sign
 		// Sign signs the given message with priv. Ed25519 performs two passes over
@@ -134,12 +177,15 @@ func generateCertificateVerify(handshakeBodies []byte, privateKey crypto.Private
 	return nil, errInvalidSignatureAlgorithm
 }
 
-func verifyCertificateVerify(handshakeBodies []byte, hashAlgorithm hash.Algorithm, remoteKeySignature []byte, rawCertificates [][]byte) error { //nolint:dupl
+func verifyCertificateVerify(handshakeBodies []byte, hashAlgorithm hash.Algorithm, signatureAlgorithm signature.Algorithm, remoteKeySignature []byte, rawCertificates [][]byte) error { //nolint:dupl
 	if len(rawCertificates) == 0 {
 		return errLengthMismatch
 	}
 	certificate, err := x509.ParseCertificate(rawCertificates[0])
 	if err != nil {
+		return err
+	}
+	if err := validateHandshakeSignatureScheme(certificate.PublicKey, hashAlgorithm, signatureAlgorithm); err != nil {
 		return err
 	}
 
