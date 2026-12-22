@@ -3,6 +3,11 @@
 
 package dtls
 
+import (
+	"bytes"
+	"crypto/sha256"
+)
+
 // Session store data needed in resumption.
 // Entries without authentication metadata are ignored. Sessions are rechecked
 // against the current authentication policy.
@@ -18,23 +23,20 @@ type Session struct {
 	ExtendedMasterSecret bool
 	PeerCertificates     [][]byte
 	IdentityHint         []byte
+	PSKHash              [sha256.Size]byte
 }
 
 func (s *State) session() Session {
 	return Session{
-		ID:                   append([]byte(nil), s.SessionID...),
-		Secret:               append([]byte(nil), s.masterSecret...),
-		Version:              1,
-		IsClient:             s.isClient,
-		CipherSuiteID:        s.cipherSuite.ID(),
-		ExtendedMasterSecret: s.extendedMasterSecret,
-		PeerCertificates:     s.PeerCertificates,
-		IdentityHint:         append([]byte(nil), s.IdentityHint...),
+		ID: bytes.Clone(s.SessionID), Secret: bytes.Clone(s.masterSecret),
+		Version: 1, IsClient: s.isClient, CipherSuiteID: s.cipherSuite.ID(),
+		ExtendedMasterSecret: s.extendedMasterSecret, PeerCertificates: s.PeerCertificates,
+		IdentityHint: bytes.Clone(s.IdentityHint), PSKHash: s.pskHash,
 	}
 }
 
 // Legacy entries lack the metadata needed to authenticate a resumed session.
-func (s Session) usable(cfg *handshakeConfig, isClient bool) bool {
+func (s Session) usable(cfg *handshakeConfig, isClient bool) bool { //nolint:cyclop
 	if s.Version != 1 || s.IsClient != isClient || len(s.ID) == 0 || len(s.Secret) != 48 {
 		return false
 	}
@@ -42,6 +44,7 @@ func (s Session) usable(cfg *handshakeConfig, isClient bool) bool {
 	for _, candidate := range cfg.localCipherSuites {
 		if candidate.ID() == s.CipherSuiteID {
 			suite = candidate
+
 			break
 		}
 	}
