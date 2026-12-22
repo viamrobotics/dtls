@@ -98,12 +98,13 @@ func handleHelloResume(sessionID []byte, state *State, cfg *handshakeConfig, nex
 	if len(sessionID) > 0 && cfg.sessionStore != nil {
 		if s, err := cfg.sessionStore.Get(sessionID); err != nil {
 			return 0, &alert.Alert{Level: alert.Fatal, Description: alert.InternalError}, err
-		} else if s.usable(cfg, false) && bytes.Equal(s.ID, sessionID) && s.CipherSuiteID == state.cipherSuite.ID() {
+		} else if s.usable(cfg, false) && bytes.Equal(s.ID, sessionID) &&
+			s.CipherSuiteID == state.cipherSuite.ID() {
 			cfg.log.Tracef("[handshake] resume session: %x", sessionID)
 
 			state.SessionID = sessionID
 			state.masterSecret = s.Secret
-			state.IdentityHint = append([]byte(nil), s.IdentityHint...)
+			state.IdentityHint = bytes.Clone(s.IdentityHint)
 			state.PeerCertificates = s.PeerCertificates
 
 			if err := state.initCipherSuite(); err != nil {
