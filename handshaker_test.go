@@ -409,7 +409,9 @@ func (c *flightTestConn) writePackets(_ context.Context, pkts []*packet) error {
 				return err
 			}
 
-			c.handshakeCache.push(handshakeRaw[recordlayer.HeaderSize:], p.record.Header.Epoch, h.Header.MessageSequence, h.Header.Type, c.state.isClient)
+			if err = c.handshakeCache.push(handshakeRaw[recordlayer.HeaderSize:], p.record.Header.Epoch, h.Header.MessageSequence, h.Header.Type, c.state.isClient); err != nil {
+				return err
+			}
 
 			content, err := h.Message.Marshal()
 			if err != nil {
@@ -421,8 +423,10 @@ func (c *flightTestConn) writePackets(_ context.Context, pkts []*packet) error {
 			if err != nil {
 				return err
 			}
-			c.otherEndCache.push(
-				append(hdr, content...), p.record.Header.Epoch, h.Header.MessageSequence, h.Header.Type, c.state.isClient)
+			if err = c.otherEndCache.push(
+				append(hdr, content...), p.record.Header.Epoch, h.Header.MessageSequence, h.Header.Type, c.state.isClient); err != nil {
+				return err
+			}
 		}
 	}
 	go func() {

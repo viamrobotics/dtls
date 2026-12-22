@@ -5,10 +5,18 @@ package dtls
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"net"
 	"testing"
+	"time"
 
+	"github.com/pion/logging"
+	"github.com/pion/transport/v2/connctx"
 	"github.com/viamrobotics/dtls/v2/internal/ciphersuite"
+	"github.com/viamrobotics/dtls/v2/pkg/protocol"
 	"github.com/viamrobotics/dtls/v2/pkg/protocol/handshake"
+	"github.com/viamrobotics/dtls/v2/pkg/protocol/recordlayer"
 )
 
 func TestHandshakeCacheSinglePush(t *testing.T) {
@@ -118,7 +126,9 @@ func TestHandshakeCacheSinglePush(t *testing.T) {
 	} {
 		h := newHandshakeCache()
 		for _, i := range test.Input {
-			h.push(i.data, i.epoch, i.messageSequence, i.typ, i.isClient)
+			if err := h.push(i.data, i.epoch, i.messageSequence, i.typ, i.isClient); err != nil {
+				t.Fatal(err)
+			}
 		}
 		verifyData := h.pullAndMerge(test.Rule...)
 		if !bytes.Equal(verifyData, test.Expected) {
@@ -198,7 +208,9 @@ func TestHandshakeCacheSessionHash(t *testing.T) {
 	} {
 		h := newHandshakeCache()
 		for _, i := range test.Input {
-			h.push(i.data, i.epoch, i.messageSequence, i.typ, i.isClient)
+			if err := h.push(i.data, i.epoch, i.messageSequence, i.typ, i.isClient); err != nil {
+				t.Fatal(err)
+			}
 		}
 
 		cipherSuite := ciphersuite.TLSEcdheEcdsaWithAes128GcmSha256{}
@@ -209,5 +221,154 @@ func TestHandshakeCacheSessionHash(t *testing.T) {
 		if !bytes.Equal(verifyData, test.Expected) {
 			t.Errorf("handshakeCacheSesssionHassh '%s' exp: % 02x actual % 02x", test.Name, test.Expected, verifyData)
 		}
+	}
+}
+
+func TestHandshakeCacheLimits(t *testing.T) {
+	t.Run("duplicates preserve original transcript", func(t *testing.T) {
+		cache := newHandshakeCache()
+		original := []byte{1, 2, 3}
+		if err := cache.push(original, 1, 4, handshake.TypeFinished, true); err != nil {
+			t.Fatal(err)
+		}
+		original[0] = 9
+		for i := 0; i <= handshakeCacheMaxCount; i++ {
+			if err := cache.push([]byte{4}, 1, 4, handshake.TypeCertificate, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(cache.cache) != 1 || !bytes.Equal(cache.cache[0].data, []byte{1, 2, 3}) || cache.size != 3 {
+			t.Fatalf("duplicate changed the cache: %d items, data %v, size %d", len(cache.cache), cache.cache[0].data, cache.size)
+		}
+		if err := cache.push([]byte{4}, 1, 4, handshake.TypeFinished, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := cache.push([]byte{4}, 2, 4, handshake.TypeFinished, true); err != nil {
+			t.Fatal(err)
+		}
+		if len(cache.cache) != 3 {
+			t.Fatalf("expected 3 items, got %d", len(cache.cache))
+		}
+	})
+	t.Run("empty messages have a count limit", func(t *testing.T) {
+		cache := newHandshakeCache()
+		for i := uint16(0); i < handshakeCacheMaxCount; i++ {
+			if err := cache.push(nil, 0, i, handshake.TypeServerHelloDone, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := cache.push(nil, 0, handshakeCacheMaxCount, handshake.TypeServerHelloDone, false); !errors.Is(err, errHandshakeCacheOverflow) {
+			t.Fatalf("expected %v, got %v", errHandshakeCacheOverflow, err)
+		}
+		if len(cache.cache) != handshakeCacheMaxCount {
+			t.Fatalf("expected %d items, got %d", handshakeCacheMaxCount, len(cache.cache))
+		}
+	})
+	t.Run("payload bytes have a limit", func(t *testing.T) {
+		cache := newHandshakeCache()
+		if err := cache.push(make([]byte, handshakeCacheMaxSize), 0, 0, handshake.TypeCertificate, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := cache.push([]byte{1}, 0, 1, handshake.TypeCertificate, true); !errors.Is(err, errHandshakeCacheOverflow) {
+			t.Fatalf("expected %v, got %v", errHandshakeCacheOverflow, err)
+		}
+		if len(cache.cache) != 1 || cache.size != handshakeCacheMaxSize {
+			t.Fatalf("overflowing push changed the cache: %d items, size %d", len(cache.cache), cache.size)
+		}
+	})
+}
+
+type discardConn struct{ net.Conn }
+
+func (discardConn) Write(b []byte) (int, error)      { return len(b), nil }
+func (discardConn) SetWriteDeadline(time.Time) error { return nil }
+
+func newHandshakeCacheTestConn() *Conn {
+	return &Conn{
+		handshakeCache:          newHandshakeCache(),
+		fragmentBuffer:          newFragmentBuffer(),
+		log:                     logging.NewDefaultLoggerFactory().NewLogger("dtls"),
+		replayProtectionWindow:  64,
+		nextConn:                connctx.New(discardConn{}),
+		maximumTransmissionUnit: defaultMTU,
+	}
+}
+
+// Exercise both paths into the cache after handshake completion: fresh inbound
+// messages across sequence wraparound, and repeated outbound Finished messages.
+func TestHandshakeCachePostHandshakeFlood(t *testing.T) {
+	conn := newHandshakeCacheTestConn()
+	if err := conn.handshakeCache.push([]byte{1}, 1, 0, handshake.TypeFinished, false); err != nil {
+		t.Fatal(err)
+	}
+	conn.setHandshakeCompletedSuccessfully()
+
+	// 1<<16 + 1 messages wraps the message sequence.
+	for i := uint64(0); i <= 1<<16; i++ {
+		header := handshake.Header{Type: handshake.TypeServerHelloDone, MessageSequence: uint16(i)}
+		payload, err := header.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := recordlayer.Header{
+			ContentType:    protocol.ContentTypeHandshake,
+			Version:        protocol.Version1_2,
+			SequenceNumber: i,
+			ContentLen:     handshake.HeaderLength,
+		}
+		raw, err := record.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		isHandshake, alert, err := conn.handleIncomingPacket(context.Background(), append(raw, payload...), false)
+		if err != nil || alert != nil || !isHandshake {
+			t.Fatalf("message %d: handshake %v, alert %v, err %v", i, isHandshake, alert, err)
+		}
+	}
+
+	finished := &handshake.Handshake{Message: &handshake.MessageFinished{VerifyData: []byte{1}}}
+	pkt := &packet{record: &recordlayer.RecordLayer{
+		Header: recordlayer.Header{Version: protocol.Version1_2, Epoch: 1}, Content: finished,
+	}}
+	for i := 0; i <= handshakeCacheMaxCount; i++ {
+		if err := conn.writePackets(context.Background(), []*packet{pkt}); err != nil {
+			t.Fatalf("outbound message %d: %v", i, err)
+		}
+	}
+
+	if len(conn.handshakeCache.cache) != 1 || conn.handshakeCache.size != 1 {
+		t.Fatalf("cache grew after the handshake: %d items, size %d", len(conn.handshakeCache.cache), conn.handshakeCache.size)
+	}
+	if !bytes.Equal(conn.handshakeCache.cache[0].data, []byte{1}) {
+		t.Fatalf("cached transcript changed after the handshake: %v", conn.handshakeCache.cache[0].data)
+	}
+}
+
+func TestHandshakeCacheOverflowAbortsHandshake(t *testing.T) {
+	conn := newHandshakeCacheTestConn()
+	for i := uint16(0); i < handshakeCacheMaxCount; i++ {
+		if err := conn.handshakeCache.push(nil, 0, i+1, handshake.TypeClientHello, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := &recordlayer.RecordLayer{
+		Header:  recordlayer.Header{Version: protocol.Version1_2},
+		Content: &handshake.Handshake{Message: &handshake.MessageServerHelloDone{}},
+	}
+	raw, err := record.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, fatalAlert, err := conn.handleIncomingPacket(context.Background(), raw, false)
+	if !errors.Is(err, errHandshakeCacheOverflow) || fatalAlert == nil {
+		t.Fatalf("expected %v with an alert, got alert %v, err %v", errHandshakeCacheOverflow, fatalAlert, err)
+	}
+	if len(conn.handshakeCache.cache) != handshakeCacheMaxCount {
+		t.Fatalf("expected %d items, got %d", handshakeCacheMaxCount, len(conn.handshakeCache.cache))
+	}
+
+	if err := conn.writePackets(context.Background(), []*packet{{record: record}}); !errors.Is(err, errHandshakeCacheOverflow) {
+		t.Fatalf("writePackets: expected %v, got %v", errHandshakeCacheOverflow, err)
 	}
 }
