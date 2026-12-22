@@ -5,11 +5,20 @@ package dtls
 
 import (
 	"context"
+	"crypto/x509"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/pion/logging"
 	"github.com/pion/transport/v2/test"
 	"github.com/viamrobotics/dtls/v2/internal/ciphersuite"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/elliptic"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/hash"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/prf"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/selfsign"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/signature"
+	"github.com/viamrobotics/dtls/v2/pkg/crypto/signaturehash"
 	"github.com/viamrobotics/dtls/v2/pkg/protocol/alert"
 	"github.com/viamrobotics/dtls/v2/pkg/protocol/handshake"
 )
@@ -115,5 +124,137 @@ func TestFlight4_Process_CertificateVerify(t *testing.T) {
 
 	if _, _, err := flight4Parse(context.TODO(), mockConn, state, cache, cfg); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func cacheFlight4TestMessage(t *testing.T, cache *handshakeCache, epoch, seq uint16, message handshake.Message) []byte {
+	t.Helper()
+	packet := &handshake.Handshake{Header: handshake.Header{MessageSequence: seq}, Message: message}
+	raw, err := packet.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache.push(raw, epoch, seq, message.Type(), true)
+
+	return raw
+}
+
+func expectFlight4Parse(t *testing.T, state *State, cache *handshakeCache, cfg *handshakeConfig, expected flightVal) {
+	t.Helper()
+	flight, alertPtr, err := flight4Parse(context.Background(), &flight4TestMockFlightConn{}, state, cache, cfg)
+	if err != nil || alertPtr != nil || flight != expected {
+		t.Fatalf("flight4Parse: expected flight %v, got flight %v, alert %v, err %v", expected, flight, alertPtr, err)
+	}
+}
+
+func TestFlight4ProcessesClientFlightOnce(t *testing.T) {
+	for _, clientAuth := range []ClientAuthType{RequireAnyClientCert, RequireAndVerifyClientCert} {
+		clientAuth := clientAuth
+		t.Run(fmt.Sprint(clientAuth), func(t *testing.T) {
+			certificate, err := selfsign.GenerateSelfSigned()
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := x509.ParseCertificate(certificate.Certificate[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			roots := x509.NewCertPool()
+			roots.AddCert(parsed)
+			keypair, err := elliptic.GenerateKeypair(elliptic.P256)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := &State{cipherSuite: &ciphersuite.TLSEcdheEcdsaWithAes128GcmSha256{}, localKeypair: keypair}
+			cache := newHandshakeCache()
+			calls := 0
+			cfg := &handshakeConfig{
+				clientAuth:            clientAuth,
+				clientCAs:             roots,
+				localSignatureSchemes: signaturehash.Algorithms(),
+				verifyPeerCertificate: func([][]byte, [][]*x509.Certificate) error {
+					calls++
+					return nil
+				},
+			}
+			certRaw := cacheFlight4TestMessage(t, cache, 0, 0, &handshake.MessageCertificate{Certificate: certificate.Certificate})
+			keyRaw := cacheFlight4TestMessage(t, cache, 0, 1, &handshake.MessageClientKeyExchange{PublicKey: keypair.PublicKey})
+
+			expectFlight4Parse(t, state, cache, cfg, 0)
+			originalCert := &state.PeerCertificates[0][0]
+			for i := 0; i < 100; i++ {
+				expectFlight4Parse(t, state, cache, cfg, 0)
+				if &state.PeerCertificates[0][0] != originalCert {
+					t.Fatal("certificate was decoded again")
+				}
+			}
+			if calls != 0 || state.cipherSuite.IsInitialized() {
+				t.Fatalf("client flight processed before CertificateVerify: %d verify calls", calls)
+			}
+
+			transcript := append(append([]byte{}, certRaw...), keyRaw...)
+			sig, err := generateCertificateVerify(transcript, certificate.PrivateKey, hash.SHA256, signature.ECDSA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			verifyRaw := cacheFlight4TestMessage(t, cache, 0, 2, &handshake.MessageCertificateVerify{
+				HashAlgorithm: hash.SHA256, SignatureAlgorithm: signature.ECDSA, Signature: sig,
+			})
+			for i := 0; i < 100; i++ {
+				expectFlight4Parse(t, state, cache, cfg, 0)
+				if calls != 1 {
+					t.Fatalf("expected 1 verify call, got %d", calls)
+				}
+				if &state.PeerCertificates[0][0] != originalCert {
+					t.Fatal("certificate was decoded again")
+				}
+			}
+			if !state.cipherSuite.IsInitialized() {
+				t.Fatal("expected the cipher suite to be initialized after CertificateVerify")
+			}
+
+			transcript = append(transcript, verifyRaw...)
+			verifyData, err := prf.VerifyDataClient(state.masterSecret, transcript, state.cipherSuite.HashFunc())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cacheFlight4TestMessage(t, cache, 1, 3, &handshake.MessageFinished{VerifyData: verifyData})
+			expectFlight4Parse(t, state, cache, cfg, flight6)
+			if calls != 1 {
+				t.Fatalf("expected 1 verify call, got %d", calls)
+			}
+		})
+	}
+}
+
+type flight4CountingSessionStore struct {
+	SessionStore
+	calls int
+}
+
+func (s *flight4CountingSessionStore) Set([]byte, Session) error {
+	s.calls++
+	return nil
+}
+
+func TestFlight4StoresSessionOnce(t *testing.T) {
+	store := &flight4CountingSessionStore{}
+	pskCalls := 0
+	cfg := &handshakeConfig{
+		sessionStore: store,
+		log:          logging.NewDefaultLoggerFactory().NewLogger("dtls"),
+		localPSKCallback: func([]byte) ([]byte, error) {
+			pskCalls++
+			return []byte("test key"), nil
+		},
+	}
+	state := &State{cipherSuite: &ciphersuite.TLSPskWithAes128GcmSha256{}, SessionID: []byte("session")}
+	cache := newHandshakeCache()
+	cacheFlight4TestMessage(t, cache, 0, 0, &handshake.MessageClientKeyExchange{IdentityHint: []byte("peer")})
+	for i := 0; i < 100; i++ {
+		expectFlight4Parse(t, state, cache, cfg, 0)
+	}
+	if store.calls != 1 || pskCalls != 1 {
+		t.Fatalf("expected 1 session save and 1 PSK lookup, got %d and %d", store.calls, pskCalls)
 	}
 }
