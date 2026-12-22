@@ -215,7 +215,7 @@ func TestEmptyDigestECDSAForgeryRejected(t *testing.T) {
 }
 
 func TestPeerRSAKeySizeLimit(t *testing.T) {
-	issuer, err := ecdsa.GenerateKey(cryptoelliptic.P256(), rand.Reader)
+	issuer, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,14 +237,21 @@ func TestPeerRSAKeySizeLimit(t *testing.T) {
 			}
 
 			tooLarge := bits > maxPeerRSAKeyBits
+			var expectedParse error
+			expectedVerify := rsa.ErrVerification
+			if tooLarge {
+				expectedParse = errPeerRSAKeyTooLarge
+				expectedVerify = errPeerRSAKeyTooLarge
+			}
 
-			_, parseErr := loadCerts([][]byte{der})
-			keyErr := verifyKeySignature([]byte("handshake"), nil, hash.SHA256, signature.RSA, [][]byte{der})
-			verifyErr := verifyCertificateVerify([]byte("handshake"), hash.SHA256, signature.RSA, nil, [][]byte{der})
-			for name, err := range map[string]error{"loadCerts": parseErr, "verifyKeySignature": keyErr, "verifyCertificateVerify": verifyErr} {
-				if errors.Is(err, errPeerRSAKeyTooLarge) != tooLarge {
-					t.Fatalf("%s: rejected as too large = %v, want %v (err %v)", name, !tooLarge, tooLarge, err)
-				}
+			if _, err := loadCerts([][]byte{der}); !errors.Is(err, expectedParse) {
+				t.Fatalf("loadCerts: expected %v, got %v", expectedParse, err)
+			}
+			if err := verifyKeySignature([]byte("handshake"), nil, hash.SHA256, signature.RSA, [][]byte{der}); !errors.Is(err, expectedVerify) {
+				t.Fatalf("verifyKeySignature: expected %v, got %v", expectedVerify, err)
+			}
+			if err := verifyCertificateVerify([]byte("handshake"), hash.SHA256, signature.RSA, nil, [][]byte{der}); !errors.Is(err, expectedVerify) {
+				t.Fatalf("verifyCertificateVerify: expected %v, got %v", expectedVerify, err)
 			}
 
 			if tooLarge {
