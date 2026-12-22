@@ -10,10 +10,12 @@ import (
 	"crypto/ed25519"
 	cryptoelliptic "crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"testing"
 
@@ -209,5 +211,52 @@ func TestEmptyDigestECDSAForgeryRejected(t *testing.T) {
 		if err := verifyCertificateVerify(message, scheme.hash, scheme.signature, sig, certs); !errors.Is(err, errInvalidSignatureAlgorithm) {
 			t.Fatalf("verifyCertificateVerify(%v, %v): expected %v, got %v", scheme.hash, scheme.signature, errInvalidSignatureAlgorithm, err)
 		}
+	}
+}
+
+func TestPeerRSAKeySizeLimit(t *testing.T) {
+	issuer, err := ecdsa.GenerateKey(cryptoelliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1)}
+	issuerDER, err := x509.CreateCertificate(rand.Reader, template, template, issuer.Public(), issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bits := range []int{2048, 8191, 8192, 8193, 131072} {
+		bits := bits
+		t.Run(fmt.Sprint(bits), func(t *testing.T) {
+			// An attacker needs only a public modulus, not an expensive RSA keypair.
+			modulus := new(big.Int).Lsh(big.NewInt(1), uint(bits-1))
+			modulus.Add(modulus, big.NewInt(1))
+			key := &rsa.PublicKey{N: modulus, E: 65537}
+			der, err := x509.CreateCertificate(rand.Reader, template, template, key, issuer)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			tooLarge := bits > maxPeerRSAKeyBits
+
+			_, parseErr := loadCerts([][]byte{der})
+			keyErr := verifyKeySignature([]byte("handshake"), nil, hash.SHA256, signature.RSA, [][]byte{der})
+			verifyErr := verifyCertificateVerify([]byte("handshake"), hash.SHA256, signature.RSA, nil, [][]byte{der})
+			for name, err := range map[string]error{"loadCerts": parseErr, "verifyKeySignature": keyErr, "verifyCertificateVerify": verifyErr} {
+				if errors.Is(err, errPeerRSAKeyTooLarge) != tooLarge {
+					t.Fatalf("%s: rejected as too large = %v, want %v (err %v)", name, !tooLarge, tooLarge, err)
+				}
+			}
+
+			if tooLarge {
+				// Also reject oversized intermediate keys before x509 chain verification.
+				chain := [][]byte{issuerDER, der}
+				if _, err := verifyClientCert(chain, nil); !errors.Is(err, errPeerRSAKeyTooLarge) {
+					t.Fatalf("verifyClientCert: expected %v, got %v", errPeerRSAKeyTooLarge, err)
+				}
+				if _, err := verifyServerCert(chain, nil, ""); !errors.Is(err, errPeerRSAKeyTooLarge) {
+					t.Fatalf("verifyServerCert: expected %v, got %v", errPeerRSAKeyTooLarge, err)
+				}
+			}
+		})
 	}
 }
