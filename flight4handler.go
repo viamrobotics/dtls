@@ -152,17 +152,6 @@ func flight4Parse(ctx context.Context, c flightConn, state *State, cache *handsh
 		cfg.writeKeyLog(keyLogLabelTLS12, clientRandom[:], state.masterSecret)
 	}
 
-	if len(state.SessionID) > 0 {
-		s := Session{
-			ID:     state.SessionID,
-			Secret: state.masterSecret,
-		}
-		cfg.log.Tracef("[handshake] save new session: %x", s.ID)
-		if err := cfg.sessionStore.Set(state.SessionID, s); err != nil {
-			return 0, &alert.Alert{Level: alert.Fatal, Description: alert.InternalError}, err
-		}
-	}
-
 	// Now, encrypted packets can be handled
 	if err := c.handleQueuedPackets(ctx); err != nil {
 		return 0, &alert.Alert{Level: alert.Fatal, Description: alert.InternalError}, err
@@ -187,7 +176,7 @@ func flight4Parse(ctx context.Context, c flightConn, state *State, cache *handsh
 				return 0, &alert.Alert{Level: alert.Fatal, Description: alert.BadCertificate}, err
 			}
 		}
-		return flight6, nil, nil
+		return finishClientFlight(state, cfg)
 	}
 
 	switch cfg.clientAuth {
@@ -212,6 +201,16 @@ func flight4Parse(ctx context.Context, c flightConn, state *State, cache *handsh
 	if cfg.verifyConnection != nil {
 		if err := cfg.verifyConnection(state.clone()); err != nil {
 			return 0, &alert.Alert{Level: alert.Fatal, Description: alert.BadCertificate}, err
+		}
+	}
+
+	return finishClientFlight(state, cfg)
+}
+
+func finishClientFlight(state *State, cfg *handshakeConfig) (flightVal, *alert.Alert, error) {
+	if len(state.SessionID) > 0 && cfg.sessionStore != nil {
+		if err := cfg.sessionStore.Set(state.SessionID, state.session()); err != nil {
+			return 0, &alert.Alert{Level: alert.Fatal, Description: alert.InternalError}, err
 		}
 	}
 

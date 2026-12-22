@@ -43,6 +43,7 @@ type State struct {
 	localVerifyData            []byte // cached VerifyData
 	localKeySignature          []byte // cached keySignature
 	peerCertificatesVerified   bool
+	resumeSession              *Session
 
 	replayDetector []replaydetector.ReplayDetector
 
