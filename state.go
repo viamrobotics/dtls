@@ -43,6 +43,7 @@ type State struct {
 	localVerifyData            []byte // cached VerifyData
 	localKeySignature          []byte // cached keySignature
 	peerCertificatesVerified   bool
+	resumeSession              *Session
 
 	// Server-side client flight progress, reset when starting a handshake.
 	clientKeyExchange     *handshake.MessageClientKeyExchange
