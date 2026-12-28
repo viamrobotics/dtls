@@ -110,8 +110,12 @@ func TestFlight4_Process_CertificateVerify(t *testing.T) {
 		0x37, 0x4d, 0x34, 0x15, 0x18,
 	}
 
-	cache.push(rawCertificate, 0, 0, handshake.TypeCertificate, true)
-	cache.push(rawClientKeyExchange, 0, 1, handshake.TypeClientKeyExchange, true)
+	if err := cache.push(rawCertificate, 0, 0, handshake.TypeCertificate, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.push(rawClientKeyExchange, 0, 1, handshake.TypeClientKeyExchange, true); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, _, err := flight4Parse(context.TODO(), mockConn, state, cache, cfg); err != nil {
 		t.Fatal(err)

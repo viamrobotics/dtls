@@ -10,6 +10,13 @@ import (
 	"github.com/viamrobotics/dtls/v2/pkg/protocol/handshake"
 )
 
+// Bound payload storage and metadata, including empty messages. Allow room for
+// both peers' certificate flights and the remaining transcript.
+const (
+	handshakeCacheMaxSize  = 4 * fragmentBufferMaxSize
+	handshakeCacheMaxCount = 1000
+)
+
 type handshakeCacheItem struct {
 	typ             handshake.Type
 	isClient        bool
@@ -26,18 +33,32 @@ type handshakeCachePullRule struct {
 }
 
 type handshakeCache struct {
-	cache []*handshakeCacheItem
-	mu    sync.Mutex
+	cache    []*handshakeCacheItem
+	size     int
+	complete bool
+	mu       sync.Mutex
 }
 
 func newHandshakeCache() *handshakeCache {
 	return &handshakeCache{}
 }
 
-func (h *handshakeCache) push(data []byte, epoch, messageSequence uint16, typ handshake.Type, isClient bool) {
+func (h *handshakeCache) push(data []byte, epoch, messageSequence uint16, typ handshake.Type, isClient bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	if h.complete {
+		return nil
+	}
+	for _, item := range h.cache {
+		if item.epoch == epoch && item.messageSequence == messageSequence && item.isClient == isClient {
+			return nil
+		}
+	}
+	if len(h.cache) >= handshakeCacheMaxCount || len(data) > handshakeCacheMaxSize-h.size {
+		return errHandshakeCacheOverflow
+	}
+	h.size += len(data)
 	h.cache = append(h.cache, &handshakeCacheItem{
 		data:            append([]byte{}, data...),
 		epoch:           epoch,
@@ -45,6 +66,16 @@ func (h *handshakeCache) push(data []byte, epoch, messageSequence uint16, typ ha
 		typ:             typ,
 		isClient:        isClient,
 	})
+
+	return nil
+}
+
+// finish preserves the transcript for retransmissions without retaining new messages.
+func (h *handshakeCache) finish() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.complete = true
 }
 
 // returns a list handshakes that match the requested rules

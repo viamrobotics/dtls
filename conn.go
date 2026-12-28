@@ -416,7 +416,9 @@ func (c *Conn) writePackets(ctx context.Context, pkts []*packet) error {
 			c.log.Tracef("[handshake:%v] -> %s (epoch: %d, seq: %d)",
 				srvCliStr(c.state.isClient), h.Header.Type.String(),
 				p.record.Header.Epoch, h.Header.MessageSequence)
-			c.handshakeCache.push(handshakeRaw[recordlayer.HeaderSize:], p.record.Header.Epoch, h.Header.MessageSequence, h.Header.Type, c.state.isClient)
+			if err := c.handshakeCache.push(handshakeRaw[recordlayer.HeaderSize:], p.record.Header.Epoch, h.Header.MessageSequence, h.Header.Type, c.state.isClient); err != nil {
+				return err
+			}
 
 			rawHandshakePackets, err := c.processHandshakePacket(p, h)
 			if err != nil {
@@ -747,7 +749,9 @@ func (c *Conn) handleIncomingPacket(ctx context.Context, buf []byte, enqueue boo
 				c.log.Debugf("%s: handshake parse failed: %s", srvCliStr(c.state.isClient), err)
 				continue
 			}
-			c.handshakeCache.push(out, epoch, header.MessageSequence, header.Type, !c.state.isClient)
+			if err := c.handshakeCache.push(out, epoch, header.MessageSequence, header.Type, !c.state.isClient); err != nil {
+				return false, &alert.Alert{Level: alert.Fatal, Description: alert.InternalError}, err
+			}
 		}
 
 		return true, nil, nil
@@ -838,6 +842,7 @@ func (c *Conn) notify(ctx context.Context, level alert.Level, desc alert.Descrip
 
 func (c *Conn) setHandshakeCompletedSuccessfully() {
 	c.handshakeCompletedSuccessfully.Store(struct{ bool }{true})
+	c.handshakeCache.finish()
 }
 
 func (c *Conn) isHandshakeCompletedSuccessfully() bool {
