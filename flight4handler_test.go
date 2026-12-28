@@ -138,7 +138,9 @@ func cacheFlight4TestMessage(t *testing.T, cache *handshakeCache, epoch, seq uin
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache.push(raw, epoch, seq, message.Type(), true)
+	if err := cache.push(raw, epoch, seq, message.Type(), true); err != nil {
+		t.Fatal(err)
+	}
 
 	return raw
 }
@@ -258,7 +260,10 @@ func TestFlight4StoresSessionOnce(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		expectFlight4Parse(t, state, cache, cfg, 0)
 	}
-	if store.calls != 1 || pskCalls != 1 {
-		t.Fatalf("expected 1 session save and 1 PSK lookup, got %d and %d", store.calls, pskCalls)
+	if store.calls != 0 {
+		t.Fatalf("an unfinished handshake must not publish a resumable session, got %d saves", store.calls)
+	}
+	if pskCalls != 1 {
+		t.Fatalf("expected 1 PSK lookup, got %d", pskCalls)
 	}
 }

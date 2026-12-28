@@ -5,6 +5,7 @@ package dtls
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/gob"
 	"sync/atomic"
 
@@ -43,6 +44,8 @@ type State struct {
 	localVerifyData            []byte // cached VerifyData
 	localKeySignature          []byte // cached keySignature
 	peerCertificatesVerified   bool
+	pskHash                    [sha256.Size]byte
+	resumeSession              *Session
 
 	// Server-side client flight progress, reset when starting a handshake.
 	clientKeyExchange     *handshake.MessageClientKeyExchange
